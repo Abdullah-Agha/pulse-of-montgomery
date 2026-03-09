@@ -19,17 +19,18 @@ function isHostAllowed(url: URL): boolean {
 /**
  * GET /api/sync-city-data
  *
- * - Uses a generic Socrata/Open Data REST endpoint (JSON array response).
- * - Enforces $limit=500 (latest 500 records).
+ * - Uses an ArcGIS Hub / FeatureServer endpoint that returns GeoJSON.
+ * - Enforces:
+ *   - resultRecordCount=500
+ *   - outFields=*
+ *   - where=1=1
  * - Optionally accepts:
  *   - ?url=<https://...> (overrides CITY_DATA_ENDPOINT)
- *   - ?orderBy=<fieldName> (adds $order=<fieldName> DESC)
  */
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const urlParam = searchParams.get("url") ?? undefined;
-    const orderBy = searchParams.get("orderBy") ?? undefined;
 
     const base = urlParam ?? process.env.CITY_DATA_ENDPOINT;
     if (!base) {
@@ -47,17 +48,15 @@ export async function GET(req: Request) {
       );
     }
 
-    // Socrata-style query params; safe even if endpoint is non-Socrata (extra params ignored by many APIs).
-    endpoint.searchParams.set("$limit", "500");
-    if (orderBy) endpoint.searchParams.set("$order", `${orderBy} DESC`);
+    // ArcGIS FeatureServer-style query params
+    endpoint.searchParams.set("resultRecordCount", "500");
+    endpoint.searchParams.set("outFields", "*");
+    endpoint.searchParams.set("where", "1=1");
 
     const res = await fetch(endpoint.toString(), {
       method: "GET",
       headers: {
         Accept: "application/json",
-        ...(process.env.SOCRATA_APP_TOKEN
-          ? { "X-App-Token": process.env.SOCRATA_APP_TOKEN }
-          : {}),
       },
       cache: "no-store",
     });
@@ -76,7 +75,22 @@ export async function GET(req: Request) {
     }
 
     const payload = (await res.json()) as unknown;
-    return NextResponse.json(payload, { status: 200 });
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      !("features" in payload) ||
+      !Array.isArray((payload as { features?: unknown }).features)
+    ) {
+      return NextResponse.json(
+        {
+          error: "Unexpected response shape (expected GeoJSON FeatureCollection).",
+        },
+        { status: 502 },
+      );
+    }
+
+    const features = (payload as { features: unknown[] }).features;
+    return NextResponse.json(features, { status: 200 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
     return NextResponse.json({ error: message }, { status: 500 });
