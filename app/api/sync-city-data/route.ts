@@ -28,6 +28,7 @@ function isHostAllowed(url: URL): boolean {
  *   - ?url=<https://...> (overrides CITY_DATA_ENDPOINT)
  */
 export async function GET(req: Request) {
+  console.log("ENV CHECK:", process.env.CITY_DATA_ENDPOINT, process.env.CITY_DATA_ALLOWED_HOSTS);
   try {
     const { searchParams } = new URL(req.url);
     const urlParam = searchParams.get("url") ?? undefined;

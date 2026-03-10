@@ -1,88 +1,63 @@
-import { NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 
-type GenerateSummaryRequestBody = {
-  cityData: unknown;
-  userQuery: unknown;
-};
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: "GEMINI_API_KEY is not configured on the server." },
-        { status: 500 },
-      );
-    }
+    const body = await req.json();
+    const { cityData, sentimentData, userQuery } = body;
 
-    const body = (await req.json()) as GenerateSummaryRequestBody;
-    const { cityData, userQuery } = body ?? {};
-
-    if (!Array.isArray(cityData)) {
-      return NextResponse.json(
-        { error: "`cityData` must be an array of JSON records." },
-        { status: 400 },
-      );
-    }
-
-    if (typeof userQuery !== "string" || userQuery.trim().length === 0) {
-      return NextResponse.json(
-        { error: "`userQuery` must be a non-empty string." },
-        { status: 400 },
-      );
-    }
-
-    const ai = new GoogleGenAI({ apiKey });
+    // Token Diet: Keep the payload light to prevent 429 quota errors
+    const lightweightCityData = cityData 
+      ? cityData.slice(0, 15).map((record: any) => record.properties || record) 
+      : [];
 
     const prompt = `
-You are a helpful, non-partisan civic assistant for the City of Montgomery, Alabama.
+      Act as a helpful civic assistant for the City of Montgomery. 
+      You have two sources of data to analyze:
+      
+      1. Official 911 Dispatch Data: ${JSON.stringify(lightweightCityData)}
+      2. Community Sentiment Data (Social Media/Forums): ${JSON.stringify(sentimentData)}
+      
+      User Query: "${userQuery}"
 
-You are given:
-- A set of structured city data records (for example, crime incidents, business licenses, or emergency calls).
-- A natural-language question from a resident about what is happening in their city.
+      Write a highly structured daily city update. 
+      
+      RULES FOR FORMATTING:
+      - Use markdown headers (###) for sections.
+      - Use **bold text** to highlight specific numbers, metrics, or important locations.
+      - Create a bulleted list for the "Most Common Incident Types".
+      - Create a separate section called "Community Pulse" that cross-references the official data with the sentiment data.
+      - ALWAYS use a double line break (two empty lines) between every paragraph and section.
+      - Keep it concise, professional, and easy to read.
+    `;
 
-Your goals:
-- Analyze the provided data only (do not invent facts beyond it).
-- Answer in a clear, citizen-friendly, and concise way (1–3 short paragraphs).
-- Use plain language and avoid jargon.
-- If the data is limited or noisy, say so briefly and then share the best insights you can.
-
-Resident question:
-${userQuery}
-
-City data (JSON array):
-${JSON.stringify(cityData, null, 2)}
-
-Now provide a concise, easy-to-understand summary for a resident of Montgomery. Do not repeat the raw JSON. Focus on key patterns, trends, and what a citizen might care about.
-`.trim();
-
-    const response = await ai.models.generateContent({
+    const responseStream = await ai.models.generateContentStream({
       model: "gemini-2.5-flash",
       contents: prompt,
     });
 
-    const text = response.response.text();
-
-    return NextResponse.json(
-      {
-        summary: text,
+    const stream = new ReadableStream({
+      async start(controller) {
+        for await (const chunk of responseStream) {
+          if (chunk.text) {
+            controller.enqueue(new TextEncoder().encode(chunk.text));
+          }
+        }
+        controller.close();
       },
-      { status: 200 },
-    );
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "An unexpected error occurred.";
+    });
 
-    console.error("[generate-summary] Error:", err);
+    return new Response(stream, {
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
 
-    return NextResponse.json(
-      {
-        error: "Failed to generate summary.",
-        message,
-      },
-      { status: 500 },
-    );
+  } catch (error: any) {
+    console.error("Summary API Error:", error);
+    return new Response(JSON.stringify({ error: error.message }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 }
-
